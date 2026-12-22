@@ -10,14 +10,19 @@ const STILL_MS = 150
 const sharpDensity = () => Math.min(window.devicePixelRatio || 1, 2)
 /** While scrolling, a rougher page that arrives in time is better than a sharp one that arrives late. */
 const DRAFT_DENSITY = 0.6
+/** Screens of pages kept ready as drafts. A slow page then has time to draw before it is reached. */
+const SCREENS_AHEAD = 4
+const SCREENS_BEHIND = 1
 
 export interface PdfViewHandle {
   scroller: HTMLElement
   pageStep: number
   drawTimes: number[]
-  /** Whether the page in the middle of the view has been drawn. */
-  middleIsDrawn(): boolean
+  /** How much of the page in the middle of the view is showing. */
+  middle(): PageState
 }
+
+export type PageState = 'blank' | 'part' | 'whole'
 
 interface Props {
   data: Blob | Uint8Array<ArrayBuffer>
@@ -34,7 +39,7 @@ interface Size {
 
 export function PdfView({ data, label, handle, onReady, onError }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
-  const drawn = useRef(new Set<number>())
+  const drawn = useRef(new Map<number, PageState>())
   const drawTimes = useRef<number[]>([])
   const callbacks = useRef({ onReady, onError })
   callbacks.current = { onReady, onError }
@@ -42,9 +47,10 @@ export function PdfView({ data, label, handle, onReady, onError }: Props) {
   const [sizes, setSizes] = useState<Size[]>([])
   const [width, setWidth] = useState(0)
   const [view, setView] = useState({ top: 0, height: 0 })
-  const queue = useRef(new DrawQueue())
+  const queue = useRef(new DrawQueue(2))
   const motion = useRef({ at: 0, top: 0, speed: 0 })
-  const lastDrawMs = useRef(200)
+  const stillTimer = useRef<number>(undefined)
+  const [still, setStill] = useState(true)
   const [message, setMessage] = useState('Opening the PDF…')
 
   useEffect(() => {
@@ -94,14 +100,11 @@ export function PdfView({ data, label, handle, onReady, onError }: Props) {
       setView({ top: element.scrollTop, height: element.clientHeight })
     })
     observer.observe(element)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      clearTimeout(stillTimer.current)
+    }
   }, [])
-
-  const isMoving = () => performance.now() - motion.current.at < STILL_MS
-  async function untilStill() {
-    do await new Promise((resolve) => setTimeout(resolve, STILL_MS))
-    while (isMoving())
-  }
 
   const pages = useMemo(() => {
     let top = GAP
@@ -123,10 +126,10 @@ export function PdfView({ data, label, handle, onReady, onError }: Props) {
       scroller: element,
       pageStep: pages[0].height + GAP,
       drawTimes: drawTimes.current,
-      middleIsDrawn() {
+      middle() {
         const middle = element.scrollTop + element.clientHeight / 2
         const index = pages.findIndex((page) => page.top + page.height + GAP > middle)
-        return drawn.current.has(index)
+        return drawn.current.get(index) ?? 'blank'
       },
     }
     return () => {
@@ -134,13 +137,20 @@ export function PdfView({ data, label, handle, onReady, onError }: Props) {
     }
   }, [handle, pages])
 
-  // One screen of margin on each side means a page is usually ready before it scrolls in.
-  const visible =
-    doc && width
-      ? pages.flatMap((page, index) =>
-          page.top + page.height > view.top - view.height && page.top < view.top + view.height * 2 ? [index] : [],
-        )
-      : []
+  const inRange = (page: { top: number; height: number }, above: number, below: number) =>
+    page.top + page.height > view.top - view.height * above && page.top < view.top + view.height * (1 + below)
+  const goingUp = motion.current.speed < 0
+  const [above, below] = goingUp ? [SCREENS_AHEAD, SCREENS_BEHIND] : [SCREENS_BEHIND, SCREENS_AHEAD]
+  const mounted = doc && width ? pages.flatMap((page, index) => (inRange(page, above, below) ? [index] : [])) : []
+
+  /** Pages about to be read come first, then pages already passed. */
+  function distance(index: number) {
+    const { scrollTop, clientHeight } = scroller.current!
+    const { top, height } = pages[index]
+    const away = top + height / 2 - (scrollTop + clientHeight / 2)
+    const passed = motion.current.speed < 0 ? away > height / 2 : away < -height / 2
+    return Math.abs(away) + (passed ? total : 0)
+  }
 
   return (
     <div
@@ -152,9 +162,14 @@ export function PdfView({ data, label, handle, onReady, onError }: Props) {
       onScroll={(event) => {
         const { scrollTop, clientHeight } = event.currentTarget
         const now = performance.now()
-        const { at, top, speed } = motion.current
-        const latest = isMoving() ? (scrollTop - top) / Math.max(1, now - at) : 0
-        motion.current = { at: now, top: scrollTop, speed: speed * 0.8 + latest * 0.2 }
+        const { at, top } = motion.current
+        motion.current = { at: now, top: scrollTop, speed: (scrollTop - top) / Math.max(1, now - at) }
+        setStill(false)
+        clearTimeout(stillTimer.current)
+        stillTimer.current = window.setTimeout(() => {
+          setView({ top: motion.current.top, height: clientHeight })
+          setStill(true)
+        }, STILL_MS)
         // Most scroll steps show the same pages, so only redraw the list every tenth of a screen.
         setView((before) =>
           Math.abs(before.top - scrollTop) < clientHeight / 10 ? before : { top: scrollTop, height: clientHeight },
@@ -167,7 +182,7 @@ export function PdfView({ data, label, handle, onReady, onError }: Props) {
         </p>
       )}
       <div style={{ height: total, position: 'relative' }}>
-        {visible.map((index) => (
+        {mounted.map((index) => (
           <PdfPage
             key={index}
             doc={doc!}
@@ -175,18 +190,12 @@ export function PdfView({ data, label, handle, onReady, onError }: Props) {
             top={pages[index].top}
             scale={pages[index].scale}
             queue={queue.current}
-            distance={() => {
-              const { scrollTop, clientHeight } = scroller.current!
-              // Aim for where the view will be by the time a page is drawn.
-              const travel = isMoving() ? motion.current.speed * lastDrawMs.current : 0
-              return Math.abs(pages[index].top + pages[index].height / 2 - scrollTop - travel - clientHeight / 2)
-            }}
-            isMoving={isMoving}
-            untilStill={untilStill}
+            sharp={still && inRange(pages[index], 0.5, 0.5)}
+            distance={() => distance(index)}
+            onShown={() => drawn.current.set(index, 'part')}
             onDrawn={(ms) => {
-              drawn.current.add(index)
+              drawn.current.set(index, 'whole')
               drawTimes.current.push(ms)
-              lastDrawMs.current = ms
             }}
             onGone={() => drawn.current.delete(index)}
           />
@@ -202,28 +211,52 @@ interface PageProps {
   top: number
   scale: number
   queue: DrawQueue
+  /** Near the view and not scrolling: worth drawing in full detail, with selectable text. */
+  sharp: boolean
   distance(): number
-  isMoving(): boolean
-  untilStill(): Promise<void>
+  /** Part of the page is on screen. */
+  onShown(): void
   onDrawn(ms: number): void
   onGone(): void
 }
 
-function PdfPage({ doc, index, top, scale, queue, onDrawn, onGone, ...rest }: PageProps) {
+function PdfPage({ doc, index, top, scale, queue, sharp, distance, onShown, onDrawn, onGone }: PageProps) {
   const picture = useRef<HTMLDivElement>(null)
   const text = useRef<HTMLDivElement>(null)
-  const callbacks = useRef({ ...rest, onDrawn, onGone })
-  callbacks.current = { ...rest, onDrawn, onGone }
+  const latest = useRef({ sharp, distance, onShown, onDrawn, onGone })
+  latest.current = { sharp, distance, onShown, onDrawn, onGone }
+  const sharpen = useRef(() => {})
   const [size, setSize] = useState<Size>()
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
     let gone = false
+    let busy = false
+    let broken = false
+    let density = 0
     let cancel = () => {}
     let stopText = () => {}
     let leaveQueue = () => {}
     const holder = picture.current!
     const layer = text.current!
+
+    const fail = () => {
+      broken = true
+      if (!gone) setFailed(true)
+    }
+
+    function enqueue() {
+      if (busy || gone) return
+      busy = true
+      leaveQueue = queue.add({
+        distance: () => latest.current.distance(),
+        run: async () => {
+          await draw().catch(fail)
+          busy = false
+          sharpen.current()
+        },
+      })
+    }
 
     async function draw() {
       const started = performance.now()
@@ -232,14 +265,19 @@ function PdfPage({ doc, index, top, scale, queue, onDrawn, onGone, ...rest }: Pa
       const viewport = page.getViewport({ scale })
       setSize({ width: viewport.width, height: viewport.height })
 
-      const first = !holder.firstChild
-      const sharp = sharpDensity()
-      const density = callbacks.current.isMoving() ? Math.min(DRAFT_DENSITY, sharp) : sharp
+      const next = latest.current.sharp ? sharpDensity() : Math.min(DRAFT_DENSITY, sharpDensity())
       const canvas = document.createElement('canvas')
-      canvas.width = Math.floor(viewport.width * density)
-      canvas.height = Math.floor(viewport.height * density)
-      const render = page.render({ canvas, viewport, transform: [density, 0, 0, density, 0, 0] })
+      canvas.width = Math.floor(viewport.width * next)
+      canvas.height = Math.floor(viewport.height * next)
+      const render = page.render({ canvas, viewport, transform: [next, 0, 0, next, 0, 0], partialFrames: !density })
       cancel = () => render.cancel()
+      if (!density) {
+        // Nothing is showing yet, so show a slow page while it is still being drawn.
+        holder.replaceChildren(canvas)
+        render.onFrame = () => {
+          if (!gone) latest.current.onShown()
+        }
+      }
       try {
         await render.promise
       } catch (error) {
@@ -250,22 +288,13 @@ function PdfPage({ doc, index, top, scale, queue, onDrawn, onGone, ...rest }: Pa
       // Swap only when finished, so the draft stays visible until the sharp page replaces it.
       const old = holder.querySelector('canvas')
       holder.replaceChildren(canvas)
-      if (old) release(old)
-
-      if (first) {
-        callbacks.current.onDrawn(performance.now() - started)
-        void addText(page, viewport).catch(fail)
-      }
-      if (density < sharp) {
-        void callbacks.current.untilStill().then(() => {
-          if (!gone) enqueue()
-        })
-      }
+      if (old && old !== canvas) release(old)
+      if (!density) latest.current.onDrawn(performance.now() - started)
+      density = next
+      if (density === sharpDensity()) void addText(page, viewport).catch(fail)
     }
 
     async function addText(page: PDFPageProxy, viewport: PageViewport) {
-      await callbacks.current.untilStill()
-      if (gone) return
       layer.replaceChildren()
       const textLayer = new TextLayer({ textContentSource: page.streamTextContent(), container: layer, viewport })
       stopText = () => textLayer.cancel()
@@ -276,14 +305,9 @@ function PdfPage({ doc, index, top, scale, queue, onDrawn, onGone, ...rest }: Pa
       end.className = 'endOfContent'
       layer.append(end)
     }
-    const fail = () => {
-      if (!gone) setFailed(true)
-    }
-    const enqueue = () => {
-      leaveQueue = queue.add({
-        distance: () => callbacks.current.distance(),
-        run: () => draw().catch(fail),
-      })
+
+    sharpen.current = () => {
+      if (latest.current.sharp && density < sharpDensity() && !broken) enqueue()
     }
     enqueue()
 
@@ -292,13 +316,17 @@ function PdfPage({ doc, index, top, scale, queue, onDrawn, onGone, ...rest }: Pa
       leaveQueue()
       cancel()
       stopText()
-      callbacks.current.onGone()
+      latest.current.onGone()
       const canvas = holder.querySelector('canvas')
       if (canvas) release(canvas)
       holder.replaceChildren()
       layer.replaceChildren()
     }
   }, [doc, index, scale, queue])
+
+  useEffect(() => {
+    if (sharp) sharpen.current()
+  }, [sharp])
 
   return (
     <div

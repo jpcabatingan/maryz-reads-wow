@@ -1,3 +1,5 @@
+import type { PageState } from '../reader-pdf/PdfView'
+
 export interface Verdict {
   status: 'pass' | 'fail'
   detail: string
@@ -6,22 +8,24 @@ export interface Verdict {
 export interface ScrollRun {
   /** Milliseconds between one frame and the next. */
   frames: number[]
-  /** For each frame, whether the page in the middle of the view had been drawn. */
-  drawn: boolean[]
+  /** For each frame, how much of the page in the middle of the view was showing. */
+  middle: PageState[]
   drawTimes: number[]
 }
 
 const share = (part: number, whole: number) => (whole ? Math.round((part / whole) * 100) : 0)
 
 /** Smooth means few visible hitches (a frame over 50 ms) and few moments looking at an empty page. */
-export function judgeScroll({ frames, drawn, drawTimes }: ScrollRun): Verdict {
+export function judgeScroll({ frames, middle, drawTimes }: ScrollRun): Verdict {
   if (frames.length < 30) return { status: 'fail', detail: 'The test was too short to measure. Run it again.' }
   const jerky = share(frames.filter((ms) => ms > 50).length, frames.length)
-  const empty = share(drawn.filter((d) => !d).length, drawn.length)
-  const typical = [...drawTimes].sort((a, b) => a - b)[Math.floor(drawTimes.length / 2)] ?? 0
+  const empty = share(middle.filter((m) => m === 'blank').length, middle.length)
+  const partial = share(middle.filter((m) => m === 'part').length, middle.length)
+  const sorted = [...drawTimes].sort((a, b) => a - b)
+  const typical = sorted[Math.floor(sorted.length / 2)] ?? 0
   return {
     status: jerky <= 5 && empty <= 10 ? 'pass' : 'fail',
-    detail: `${jerky}% of frames were slow, the page was blank ${empty}% of the time, and a page took about ${Math.round(typical)} ms to draw.`,
+    detail: `${jerky}% of frames were slow, the page was blank ${empty}% and still filling in ${partial}% of the time, and a page took about ${Math.round(typical)} ms to draw (slowest ${Math.round(sorted.at(-1) ?? 0)} ms).`,
   }
 }
 

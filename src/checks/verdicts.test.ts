@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { judgePressure, judgeScroll, neededPointers } from './verdicts'
+import { judgePressure, judgeScroll, neededPointers, type ScrollRun } from './verdicts'
 
-const run = (frames: number[], drawn = frames.map(() => true)) => ({ frames, drawn, drawTimes: [100, 200, 300] })
+const run = (frames: number[], middle: ScrollRun['middle'] = frames.map(() => 'whole')): ScrollRun => ({ frames, middle, drawTimes: [100, 200, 300] })
 
 describe('judgeScroll', () => {
   it('passes steady frames', () => {
@@ -11,8 +11,8 @@ describe('judgeScroll', () => {
     expect(judgeScroll(run([...Array(90).fill(16), ...Array(10).fill(80)])).status).toBe('fail')
   })
   it('fails when pages stay blank', () => {
-    const drawn = Array.from({ length: 100 }, (_, i) => i >= 20)
-    expect(judgeScroll(run(Array(100).fill(16), drawn)).status).toBe('fail')
+    const middle: ScrollRun['middle'] = Array.from({ length: 100 }, (_, i) => (i < 20 ? 'blank' : 'whole'))
+    expect(judgeScroll(run(Array(100).fill(16), middle)).status).toBe('fail')
   })
 })
 
