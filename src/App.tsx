@@ -229,13 +229,15 @@ function BigPdfCheck({ result, file }: CheckProps) {
 
   useEffect(() => setPages(0), [file?.hash])
 
-  function run() {
+  async function run() {
     const handle = view.current
     if (!handle) return
     setRunning(true)
     handle.scroller.scrollTop = 0
+    // Jumping back to the start is not scrolling, so wait for the first page before measuring.
+    for (let tries = 0; tries < 50 && handle.middle() !== 'whole'; tries++) await new Promise((r) => setTimeout(r, 100))
     handle.drawTimes.length = 0
-    const measured: ScrollRun = { frames: [], drawn: [], drawTimes: handle.drawTimes }
+    const measured: ScrollRun = { frames: [], middle: [], drawTimes: handle.drawTimes }
     let start = 0
     let previous = 0
     const step = (now: number) => {
@@ -243,7 +245,7 @@ function BigPdfCheck({ result, file }: CheckProps) {
       if (view.current !== handle) return setRunning(false)
       if (previous) {
         measured.frames.push(now - previous)
-        measured.drawn.push(handle.middleIsDrawn())
+        measured.middle.push(handle.middle())
       } else start = now
       previous = now
       const seconds = (now - start) / 1000
@@ -271,7 +273,7 @@ function BigPdfCheck({ result, file }: CheckProps) {
             onError={(message) => save('big-pdf', 'fail', message)}
           />
           <div className="row">
-            <button type="button" disabled={!pages || running} onClick={run}>
+            <button type="button" disabled={!pages || running} onClick={() => void run()}>
               {running ? 'Scrolling…' : 'Run the scroll test'}
             </button>
             {pages > 0 && <span>{pages} pages</span>}

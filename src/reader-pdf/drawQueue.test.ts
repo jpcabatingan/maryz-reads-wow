@@ -4,7 +4,7 @@ import { DrawQueue } from './drawQueue'
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 it('draws the closest page next, one at a time, and skips removed pages', async () => {
-  const queue = new DrawQueue()
+  const queue = new DrawQueue(1)
   const order: number[] = []
   let running = 0
   const job = (page: number, distance: number, fails = false) => ({
