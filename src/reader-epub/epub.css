@@ -1,0 +1,24 @@
+.epub {
+  height: min(70vh, 720px);
+  overflow: auto;
+  padding: 24px clamp(16px, 6vw, 56px);
+  background: #fff;
+  border: 1px solid var(--line);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.epub img {
+  max-width: 100%;
+  height: auto;
+}
+.epub-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 20px;
+}
+/* Book text keeps its own look, separate from the app's hand-drawn headings. */
+.epub,
+.epub :is(h1, h2, h3, h4, h5, h6) {
+  font-family: Georgia, serif;
+}
