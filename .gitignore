@@ -1,0 +1,21 @@
+node_modules/
+dist/
+*.local
+.env*
+*.tsbuildinfo
+.DS_Store
+coverage/
+
+# The repo is public: books, notes, backups and test files stay out of it.
+*.pdf
+*.epub
+*.mobi
+*.azw*
+/books/
+/notes/
+/backups/
+/test-files/
+*backup*.json
+
+# Copied from pdfjs-dist by scripts/copy-pdfjs.mjs
+/public/pdfjs/
