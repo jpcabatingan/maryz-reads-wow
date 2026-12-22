@@ -282,24 +282,39 @@ function BigPdfCheck({ result, file }: CheckProps) {
   )
 }
 
-function StorageCheck({ result }: CheckProps) {
-  async function run() {
-    if (!navigator.storage?.persist) {
-      save('storage', 'fail', 'This browser cannot promise to keep files. Open the app in Chrome.')
-      return
-    }
-    const kept = await navigator.storage.persist()
-    const { usage = 0, quota = 0 } = await navigator.storage.estimate()
-    const space = `Using ${(usage / 1e6).toFixed(0)} MB of ${(quota / 1e9).toFixed(0)} GB allowed.`
-    if (kept) save('storage', 'pass', `Chrome will not clear your files to free up space. ${space}`)
-    else save('storage', 'fail', `Chrome did not agree yet. Install the app, open it from its icon, and ask again. ${space}`)
+async function askToKeepFiles() {
+  if (!navigator.storage?.persist) {
+    save('storage', 'fail', 'This browser cannot promise to keep files. Open the app in Chrome.')
+    return
   }
+  const kept = await navigator.storage.persist()
+  const { usage = 0, quota = 0 } = await navigator.storage.estimate()
+  const where = isInstalled() ? 'Asked from the installed app.' : 'Asked from a browser tab.'
+  const space = `Using ${(usage / 1e6).toFixed(0)} MB of ${(quota / 1e9).toFixed(0)} GB allowed. ${where}`
+  if (kept) save('storage', 'pass', `Chrome will not clear your files to free up space. ${space}`)
+  else save('storage', 'fail', `Chrome did not agree yet. ${space}`)
+}
+
+function StorageCheck({ result }: CheckProps) {
+  // Chrome decides without asking the reader, and can change its mind as the app gets used, so ask on every start.
+  useEffect(() => {
+    if (isInstalled()) void askToKeepFiles()
+  }, [])
 
   return (
     <Check title={TITLES.storage} result={result}>
-      <p>Chrome usually agrees once the app is installed, so run this from the installed app.</p>
+      <p>
+        The installed app asks each time it opens. Chrome is more likely to agree when the app is installed, bookmarked
+        and used often.
+      </p>
+      {result?.status === 'fail' && (
+        <p>
+          Your files are still saved. Until Chrome agrees, it may clear them if this device runs very low on space.
+          Bookmark this page in Chrome, then ask again from the installed app.
+        </p>
+      )}
       <div className="row">
-        <button type="button" onClick={() => void run()}>
+        <button type="button" onClick={() => void askToKeepFiles()}>
           Ask Chrome to keep files
         </button>
       </div>
