@@ -1,8 +1,11 @@
 // The legacy build includes fallbacks for browsers slightly behind the newest Chrome.
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
+// This file draws pages in the background, so drawing does not hold up scrolling.
+import rendererUrl from 'pdfjs-dist/legacy/build/pdf.renderer.min.mjs?url'
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
+pdfjs.GlobalWorkerOptions.rendererSrc = rendererUrl
 
 export const PDF_ASSETS = `${import.meta.env.BASE_URL}pdfjs/`
 
@@ -20,4 +23,4 @@ export function openPdf(data: Uint8Array) {
 }
 
 export const { TextLayer } = pdfjs
-export type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
+export type { PageViewport, PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
